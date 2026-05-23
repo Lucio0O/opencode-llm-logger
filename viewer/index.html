@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LLM Log Viewer</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background: #0d1117; color: #c9d1d9; display: flex; height: 100vh; overflow: hidden; }
+a { color: #58a6ff; text-decoration: none; }
+
+/* Sidebar */
+.sidebar { width: 320px; min-width: 260px; background: #161b22; border-right: 1px solid #30363d; display: flex; flex-direction: column; resize: horizontal; overflow: auto; position: relative; }
+.sidebar-header { padding: 16px; border-bottom: 1px solid #30363d; }
+.sidebar-header h2 { font-size: 16px; font-weight: 600; color: #f0f6fc; margin-bottom: 10px; }
+.search-box { width: 100%; padding: 8px 12px; background: #0d1117; border: 1px solid #30363d; border-radius: 6px; color: #c9d1d9; font-size: 13px; outline: none; }
+.search-box:focus { border-color: #58a6ff; }
+.session-list { flex: 1; overflow-y: auto; padding: 8px; }
+.session-item { padding: 10px 12px; border-radius: 6px; cursor: pointer; margin-bottom: 4px; transition: background 0.1s; }
+.session-item:hover { background: #1c2128; }
+.session-item.active { background: #1f6feb33; border: 1px solid #1f6feb; }
+.session-item .title { font-size: 13px; font-weight: 500; color: #f0f6fc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 4px; }
+.session-item .meta { font-size: 11px; color: #8b949e; display: flex; gap: 12px; }
+.session-item .meta span { white-space: nowrap; }
+.empty-hint { padding: 20px; text-align: center; color: #8b949e; font-size: 13px; }
+
+/* Main */
+.main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+.main-body { flex: 1; display: flex; flex-direction: row; overflow: hidden; }
+.main-header { padding: 16px 24px; border-bottom: 1px solid #30363d; background: #161b22; flex-shrink: 0; }
+.main-header .session-title { font-size: 18px; font-weight: 600; color: #f0f6fc; }
+.main-header .session-info { font-size: 12px; color: #8b949e; margin-top: 4px; display: flex; gap: 16px; flex-wrap: wrap; }
+.turn-list { width: 380px; min-width: 280px; flex: none; overflow: auto; padding: 16px 24px; resize: horizontal; position: relative; }
+
+/* Badges (used in turn summary + detail) */
+.badge { font-size: 11px; padding: 2px 8px; border-radius: 12px; font-weight: 500; }
+.badge-tools { background: #1f6feb22; color: #58a6ff; }
+.badge-tokens { background: #2ea04322; color: #3fb950; }
+.badge-cost { background: #d2992222; color: #d29922; }
+.badge-source { font-size: 10px; padding: 1px 6px; border-radius: 10px; font-weight: 500; }
+.badge-source.mcp { background: #bc8cff22; color: #bc8cff; }
+.badge-source.skill { background: #3fb95022; color: #3fb950; }
+.badge-source.task { background: #f0883e22; color: #f0883e; }
+.badge-source.builtin { background: #30363d; color: #8b949e; }
+
+/* Section */
+.section { margin-bottom: 12px; }
+.section:last-child { margin-bottom: 0; }
+.section-title { font-size: 12px; font-weight: 600; color: #8b949e; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; cursor: pointer; user-select: none; display: flex; align-items: center; gap: 6px; }
+.section-title:hover { color: #c9d1d9; }
+.section-title .arrow { font-size: 10px; transition: transform 0.15s; display: inline-block; width: 12px; }
+.section-title .arrow.open { transform: rotate(90deg); }
+.section-content { display: none; }
+.section-content.open { display: block; }
+
+/* Code blocks */
+.code-block { background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: 12px; font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 400px; overflow-y: auto; color: #c9d1d9; }
+
+/* Message row */
+.msg-row { padding: 8px 12px; background: #0d1117; border-radius: 6px; margin-bottom: 6px; border-left: 3px solid #30363d; }
+.msg-row.role-user { border-left-color: #58a6ff; }
+.msg-row.role-assistant { border-left-color: #3fb950; }
+.msg-row.role-system { border-left-color: #d29922; }
+.msg-row .msg-role { font-size: 11px; font-weight: 600; margin-bottom: 4px; color: #8b949e; text-transform: uppercase; }
+.msg-row.role-user .msg-role { color: #58a6ff; }
+.msg-row.role-assistant .msg-role { color: #3fb950; }
+
+/* Part */
+.part-item { margin-bottom: 4px; padding: 4px 8px; background: #21262d; border-radius: 4px; font-size: 12px; }
+.part-item .part-type { font-size: 10px; color: #8b949e; margin-bottom: 2px; }
+.part-item .part-text { white-space: pre-wrap; word-break: break-word; color: #c9d1d9; }
+.part-item .part-meta { font-size: 10px; color: #8b949e; margin-top: 2px; }
+.part-reasoning { border-left: 2px solid #d29922; }
+.part-tool { border-left: 2px solid #58a6ff; }
+
+/* Tool card */
+.tool-card { background: #0d1117; border: 1px solid #30363d; border-radius: 6px; margin-bottom: 6px; overflow: hidden; }
+.tool-card-header { padding: 8px 12px; background: #1c2128; font-size: 13px; font-weight: 500; display: flex; justify-content: space-between; align-items: center; }
+
+/* Stats bar */
+.stats-bar { display: flex; gap: 16px; padding: 8px 16px; background: #1c2128; border-top: 1px solid #21262d; font-size: 12px; color: #8b949e; }
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #30363d; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #484f58; }
+
+.truncated-marker { color: #d29922; font-weight: bold; background: #d2992222; padding: 0 3px; border-radius: 3px; }
+.turn-warning { background: #d2992222; border-left: 3px solid #d29922; padding: 6px 12px; margin-bottom: 8px; font-size: 12px; color: #d29922; border-radius: 4px; }
+.turn-error { background: #f8514922; border-left: 3px solid #f85149; padding: 6px 12px; margin-bottom: 8px; font-size: 12px; color: #f85149; border-radius: 4px; }
+.params-row { font-size: 11px; color: #8b949e; padding: 4px 12px; background: #0d1117; display: flex; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid #21262d; }
+.params-row span { white-space: nowrap; }
+.compaction-notice { background: #d2992222; border-left: 3px solid #d29922; padding: 8px 12px; margin-bottom: 8px; font-size: 12px; color: #d29922; border-radius: 4px; }
+.compaction-notice .label { font-weight: 600; }
+.mcp-label { font-size: 10px; color: #bc8cff; font-weight: 500; }
+.skill-label { font-size: 10px; color: #3fb950; font-weight: 500; }
+
+/* Turn summary list */
+.turn-summary-item { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-radius: 6px; cursor: pointer; margin-bottom: 4px; transition: background 0.1s; border: 1px solid transparent; }
+.turn-summary-item:hover { background: #1c2128; border-color: #30363d; }
+.turn-summary-item.active { background: #1f6feb22; border-color: #1f6feb; }
+.turn-summary-item .ts-left { display: flex; align-items: center; gap: 12px; }
+.turn-summary-item .ts-right { display: flex; gap: 8px; align-items: center; }
+.turn-summary-item .ts-time { font-size: 12px; color: #8b949e; }
+.turn-summary-item .ts-title { font-size: 14px; font-weight: 600; color: #f0f6fc; }
+.turn-empty { text-align: center; color: #8b949e; padding: 40px 20px; font-size: 14px; }
+
+/* Detail view */
+.detail-header { display: flex; align-items: center; padding: 0 24px; border-bottom: 1px solid #30363d; background: #161b22; min-height: 44px; }
+
+/* Tab bar */
+.tab-bar { display: flex; gap: 0; overflow-x: auto; flex: 1; }
+.tab { padding: 10px 16px; font-size: 12px; font-weight: 500; color: #8b949e; cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap; user-select: none; transition: color 0.1s, border-color 0.1s; }
+.tab:hover { color: #c9d1d9; }
+.tab.active { color: #f0f6fc; border-bottom-color: #58a6ff; }
+.tab-content { flex: 1; overflow-y: auto; padding: 16px 24px; }
+.turn-detail { flex: 1; display: none; flex-direction: column; overflow: hidden; border-left: 1px solid #30363d; }
+</style>
+</head>
+<body>
+
+<div class="sidebar" id="sidebar">
+  <div class="sidebar-header">
+    <h2>LLM Log Viewer</h2>
+    <input class="search-box" id="searchBox" placeholder="Search sessions..." oninput="loadSessions(this.value)">
+  </div>
+  <div class="session-list" id="sessionList">
+    <div class="empty-hint">Loading...</div>
+  </div>
+</div>
+
+<div class="main">
+  <div class="main-header" id="mainHeader">
+    <div class="session-title">Select a session</div>
+    <div class="session-info"></div>
+  </div>
+  <div class="main-body">
+    <div id="turnListView" class="turn-list">
+      <div class="empty-hint">Select a session from the sidebar to view details</div>
+    </div>
+    <div id="turnDetailView" class="turn-detail">
+      <div class="detail-header">
+        <div class="tab-bar" id="tabBar"></div>
+      </div>
+      <div class="tab-content" id="tabContent"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+let currentSession = null;
+let currentTurnSummaries = [];
+let selectedTurn = null;
+let activeTab = null;
+let toolDefs = null;
+
+const TABS = [
+  { id: 'system',  label: 'SYSTEM PROMPT' },
+  { id: 'request', label: 'REQUEST MESSAGES' },
+  { id: 'response',label: 'RESPONSE' },
+  { id: 'tools',   label: 'TOOLS' },
+  { id: 'headers', label: 'HEADERS' },
+];
+
+async function loadSessions(query) {
+  const list = document.getElementById('sessionList');
+  list.innerHTML = '<div class="empty-hint">Loading...</div>';
+  try {
+    const url = query ? `/api/sessions?q=${encodeURIComponent(query)}` : '/api/sessions';
+    const res = await fetch(url);
+    const sessions = await res.json();
+    renderSessionList(sessions);
+  } catch (e) {
+    list.innerHTML = `<div class="empty-hint">Error loading sessions<br><small>${e.message}</small></div>`;
+  }
+}
+
+function renderSessionList(sessions) {
+  const list = document.getElementById('sessionList');
+  if (!sessions.length) {
+    list.innerHTML = '<div class="empty-hint">No sessions found</div>';
+    return;
+  }
+  list.innerHTML = sessions.map(s => {
+    const date = s.latestTurnTime ? new Date(s.latestTurnTime).toLocaleString('zh-CN') : (s.time?.created ? new Date(s.time.created).toLocaleString('zh-CN') : '');
+    const model = s.model?.modelID || s.model?.id || '';
+    const active = currentSession === s.id ? ' active' : '';
+    return `<div class="session-item${active}" onclick="selectSession('${s.id}')">
+      <div class="title">${escHtml(s.title || s.id)}</div>
+      <div class="meta">
+        <span>T${s.turnCount}</span>
+        ${model ? `<span>${escHtml(model)}</span>` : ''}
+        ${date ? `<span>${date}</span>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function selectSession(id) {
+  currentSession = id;
+  selectedTurn = null;
+  activeTab = null;
+  toolDefs = null;
+  document.getElementById('turnDetailView').style.display = 'none';
+  document.getElementById('turnListView').innerHTML = '<div class="empty-hint">Loading turns...</div>';
+  document.getElementById('tabContent').innerHTML = '';
+  document.getElementById('tabBar').innerHTML = '';
+  document.getElementById('mainHeader').innerHTML = '<div class="session-title">Loading...</div><div class="session-info"></div>';
+  renderSessionList([]);
+  loadSessions(document.getElementById('searchBox').value);
+
+  try {
+    const res = await fetch(`/api/sessions/${id}`);
+    currentTurnSummaries = await res.json();
+    renderTurnList(currentTurnSummaries);
+  } catch (e) {
+    document.getElementById('turnListView').innerHTML = `<div class="empty-hint">Error: ${e.message}</div>`;
+  }
+}
+
+function renderTurnList(turns) {
+  if (!turns.length) {
+    document.getElementById('mainHeader').innerHTML = `<div class="session-title">${escHtml(currentSession)}</div><div class="session-info">No turns recorded</div>`;
+    document.getElementById('turnListView').innerHTML = '<div class="empty-hint">No turns yet</div>';
+    return;
+  }
+
+  const totalTokens = turns.reduce((sum, t) => sum + (t.tokens?.input || 0) + (t.tokens?.output || 0), 0);
+  const totalCost = turns.reduce((sum, t) => sum + (t.cost || 0), 0);
+
+  document.getElementById('mainHeader').innerHTML = `
+    <div class="session-title">${escHtml(currentSession)}</div>
+    <div class="session-info">
+      <span>${turns.length} turns</span>
+      <span>Total tokens: ${totalTokens.toLocaleString()}</span>
+      <span>Total cost: $${totalCost.toFixed(4)}</span>
+    </div>`;
+
+  document.getElementById('turnListView').innerHTML = turns.map((t, idx) => {
+    const timeStr = t.time ? new Date(t.time).toLocaleString('zh-CN') : '';
+    let badges = '';
+    if (t.activeTools?.length) {
+      for (const name of t.activeTools.slice(0, 5)) {
+        badges += `<span class="badge badge-tools">${escHtml(name)}</span>`;
+      }
+      if (t.activeTools.length > 5) {
+        badges += `<span class="badge badge-tools">+${t.activeTools.length - 5}</span>`;
+      }
+    }
+    if (t.tokens) badges += `<span class="badge badge-tokens">${t.tokens.input}+${t.tokens.output} tok</span>`;
+    if (t.cost) badges += `<span class="badge badge-cost">$${t.cost.toFixed(4)}</span>`;
+    return `<div class="turn-summary-item" data-turn="${t.turn}" onclick="selectTurn(${t.turn})">
+      <div class="ts-left">
+        <div class="ts-title">Turn ${t.turn}</div>
+        ${t.finish ? `<span style="color:#8b949e;font-size:12px;">(${escHtml(t.finish)})</span>` : ''}
+        ${timeStr ? `<span class="ts-time">${timeStr}</span>` : ''}
+      </div>
+      <div class="ts-right">${badges}</div>
+    </div>`;
+  }).join('');
+}
+
+async function selectTurn(turnNum) {
+  const detailView = document.getElementById('turnDetailView');
+
+  document.querySelectorAll('.turn-summary-item').forEach(el => el.classList.remove('active'));
+  const item = document.querySelector(`.turn-summary-item[data-turn="${turnNum}"]`);
+  if (item) item.classList.add('active');
+
+  detailView.style.display = 'flex';
+  document.getElementById('tabContent').innerHTML = '<div class="empty-hint" style="padding:40px">Loading turn...</div>';
+
+  try {
+    const [turnRes, defsRes] = await Promise.all([
+      fetch(`/api/sessions/${currentSession}/${turnNum}`),
+      toolDefs ? null : fetch(`/api/sessions/${currentSession}?defs`)
+    ]);
+    selectedTurn = await turnRes.json();
+    if (!toolDefs && defsRes) {
+      try { if (defsRes.ok) toolDefs = await defsRes.json(); else toolDefs = {}; } catch { toolDefs = {}; }
+    }
+    renderTurnDetail(selectedTurn);
+  } catch (e) {
+    document.getElementById('tabContent').innerHTML = `<div class="empty-hint">Error: ${e.message}</div>`;
+  }
+}
+
+function renderTurnDetail(turn) {
+  const tabBar = document.getElementById('tabBar');
+  tabBar.innerHTML = TABS.map(t => {
+    let visible = true;
+    if (!turn.system?.length && t.id === 'system') visible = false;
+    if (!turn.request?.messages?.length && t.id === 'request') visible = false;
+    if (!turn.response?.parts?.length && t.id === 'response') visible = false;
+    if (!turn.tools?.length && t.id === 'tools') visible = false;
+    if ((!turn.headers || !Object.keys(turn.headers).length) && t.id === 'headers') visible = false;
+    if (!visible) return '';
+    const active = activeTab === t.id ? ' active' : '';
+    return `<div class="tab${active}" data-tab="${t.id}" onclick="switchTab('${t.id}')">${t.label}</div>`;
+  }).join('');
+
+  if (!activeTab || !TABS.some(t => t.id === activeTab && hasTabContent(turn, t.id))) {
+    const first = TABS.find(t => hasTabContent(turn, t.id));
+    activeTab = first ? first.id : null;
+  }
+
+  if (activeTab) switchTab(activeTab);
+}
+
+function hasTabContent(turn, tabId) {
+  switch (tabId) {
+    case 'system':  return turn.system?.length > 0;
+    case 'request': return turn.request?.messages?.length > 0;
+    case 'response':return turn.response?.parts?.length > 0;
+    case 'tools':   return turn.tools?.length > 0;
+    case 'headers': return turn.headers && Object.keys(turn.headers).length > 0;
+    default: return false;
+  }
+}
+
+function switchTab(tabId) {
+  activeTab = tabId;
+  document.querySelectorAll('.tab').forEach(el => el.classList.remove('active'));
+  const tab = document.querySelector(`.tab[data-tab="${tabId}"]`);
+  if (tab) tab.classList.add('active');
+
+  const content = document.getElementById('tabContent');
+  switch (tabId) {
+    case 'system':  content.innerHTML = renderTabSystem(selectedTurn); break;
+    case 'request': content.innerHTML = renderTabRequest(selectedTurn); break;
+    case 'response':content.innerHTML = renderTabResponse(selectedTurn); break;
+    case 'tools':   content.innerHTML = renderTabTools(selectedTurn); break;
+    case 'headers': content.innerHTML = renderTabHeaders(selectedTurn); break;
+  }
+}
+
+function renderTabSystem(turn) {
+  const system = turn.system;
+  if (!system?.length) return '';
+  const text = system.join('\n');
+  return `<h3 style="font-size:14px;color:#f0f6fc;margin-bottom:12px;">System Prompt</h3>
+    <div class="code-block">${renderContent(text)}</div>`;
+}
+
+function renderTabRequest(turn) {
+  const msgs = turn.request?.messages || [];
+  if (!msgs.length) return '';
+
+  const truncItem = msgs.find(m => m._truncated);
+  const realMsgs = msgs.filter(m => !m._truncated);
+
+  let html = '<h3 style="font-size:14px;color:#f0f6fc;margin-bottom:12px;">Request Messages</h3>';
+  if (truncItem) {
+    html += `<div class="turn-warning">&#9888; ${truncItem._skipped} older messages skipped (array limit reached)</div>`;
+  }
+  for (const msg of realMsgs) {
+    const role = msg.info?.role || 'unknown';
+    const roleClass = role === 'user' ? 'role-user' : role === 'assistant' ? 'role-assistant' : role === 'system' ? 'role-system' : '';
+    html += `<div class="msg-row ${roleClass}"><div class="msg-role">${escHtml(role)}</div>`;
+    for (const part of (msg.parts || [])) {
+      html += renderPart(part);
+    }
+    html += '</div>';
+  }
+  return html;
+}
+
+function renderTabResponse(turn) {
+  const resp = turn.response;
+  if (!resp) return '';
+  const parts = resp.parts || [];
+  if (!parts.length) return '';
+
+  const truncItem = parts.find(p => p._truncated);
+  const realParts = parts.filter(p => !p._truncated);
+
+  let html = '<h3 style="font-size:14px;color:#f0f6fc;margin-bottom:12px;">Response';
+
+  const turnNum = selectedTurn?.turn || '';
+  let paramsHtml = '';
+  const p = selectedTurn?.params;
+  if (p) {
+    const bits = [];
+    if (p.provider) bits.push(`<span>provider: ${escHtml(String(p.provider))}</span>`);
+    if (p.agent) bits.push(`<span>agent: ${escHtml(String(p.agent))}</span>`);
+    if (p.temperature != null) bits.push(`<span>temp: ${p.temperature}</span>`);
+    if (p.topP != null) bits.push(`<span>topP: ${p.topP}</span>`);
+    if (p.maxOutputTokens) bits.push(`<span>maxTok: ${p.maxOutputTokens}</span>`);
+    if (bits.length) paramsHtml = `<div class="params-row">${bits.join('')}</div>`;
+  }
+
+  if (resp.finish) html += ` <span style="color:#8b949e;font-weight:400">(${escHtml(resp.finish)})</span>`;
+  html += '</h3>';
+  if (paramsHtml) html += paramsHtml;
+  if (truncItem) {
+    html += `<div class="turn-warning">&#9888; ${truncItem._skipped} older parts skipped (array limit reached)</div>`;
+  }
+  for (const part of realParts) {
+    html += renderPart(part);
+  }
+  html += `<div class="stats-bar">
+    ${resp.tokens ? `<span>Tokens: ${resp.tokens.input || 0} in / ${resp.tokens.output || 0} out</span>` : ''}
+    ${resp.cost ? `<span>Cost: $${resp.cost.toFixed(6)}</span>` : ''}
+  </div>`;
+  return html;
+}
+
+function renderTabTools(turn) {
+  const tools = turn.tools || [];
+  if (!tools.length) return '';
+
+  const truncItem = tools.find(t => t._truncated);
+  const realTools = tools.filter(t => !t._truncated);
+
+  let html = '<h3 style="font-size:14px;color:#f0f6fc;margin-bottom:12px;">Tools Executed</h3>';
+  if (truncItem) {
+    html += `<div class="turn-warning">&#9888; ${truncItem._skipped} older tools skipped (array limit reached)</div>`;
+  }
+  for (const tool of realTools) {
+    const dur = tool.time?.end && tool.time?.start ? ` (${tool.time.end - tool.time.start}ms)` : '';
+    let sourceClass = 'builtin';
+    if (tool.source) sourceClass = tool.source;
+    let extraLabel = '';
+    if (tool.source === 'mcp') {
+      extraLabel = tool.mcpServer ? ` <span class="mcp-label">[${escHtml(tool.mcpServer)}]</span>` : ' <span class="mcp-label">[MCP]</span>';
+    } else if (tool.source === 'skill' && tool.skillName) {
+      extraLabel = ` <span class="skill-label">${escHtml(tool.skillName)}</span>`;
+    }
+    const def = toolDefs?.[tool.tool];
+    html += `<div class="tool-card">
+      <div class="tool-card-header">
+        <span>
+          <span class="badge-source ${escHtml(sourceClass)}">${escHtml(sourceClass)}</span>
+          ${escHtml(tool.tool)}${extraLabel}${dur}
+        </span>
+        <span style="font-size:11px;color:#8b949e">${escHtml(tool.callID || '')}</span>
+      </div>
+      <div style="padding:8px 12px">
+        ${def ? `<div class="section"><div class="section-title" onclick="toggleSectionEl(this.nextElementSibling, this)"><span class="arrow">▶</span> Definition</div><div class="section-content"><div class="code-block" style="font-size:12px"><span style="color:#8b949e">${escHtml(def.description || '(no description)')}</span>\n\n${renderContent(JSON.stringify(def.parameters, null, 2))}</div></div></div>` : ''}
+        <div class="section"><div class="section-title" onclick="toggleSectionEl(this.nextElementSibling, this)"><span class="arrow open">▶</span> Input</div><div class="section-content open"><div class="code-block">${renderContent(typeof tool.input === 'string' ? tool.input : JSON.stringify(tool.input, null, 2))}</div></div></div>
+        ${tool.llmInput ? `<div class="section"><div class="section-title" onclick="toggleSectionEl(this.nextElementSibling, this)"><span class="arrow open">▶</span> LLM Input</div><div class="section-content open"><div class="code-block">${renderContent(JSON.stringify(tool.llmInput, null, 2))}</div></div></div>` : ''}
+        ${tool.output ? `<div class="section"><div class="section-title" onclick="toggleSectionEl(this.nextElementSibling, this)"><span class="arrow open">▶</span> Output</div><div class="section-content open"><div class="code-block">${renderContent(typeof tool.output === 'string' ? tool.output : JSON.stringify(tool.output, null, 2))}</div></div></div>` : ''}
+        ${tool.error ? `<div style="color:#f85149;font-size:12px;margin-top:4px">Error: ${escHtml(String(tool.error))}</div>` : ''}
+      </div>
+    </div>`;
+  }
+  return html;
+}
+
+function renderTabHeaders(turn) {
+  const headers = turn.headers;
+  if (!headers || !Object.keys(headers).length) return '';
+  return `<h3 style="font-size:14px;color:#f0f6fc;margin-bottom:12px;">Chat Headers</h3>
+    <div class="code-block">${renderContent(JSON.stringify(headers, null, 2))}</div>`;
+}
+
+function toggleSectionEl(body, header) {
+  if (body) body.classList.toggle('open');
+  const arrow = header.querySelector('.arrow');
+  if (arrow) arrow.classList.toggle('open');
+}
+
+function renderContent(s) {
+  if (!s) return '';
+  return escHtml(s).replace(/\.\.\.\[TRUNCATED\]/g, '<span class="truncated-marker">...[TRUNCATED]</span>');
+}
+
+function escHtml(s) {
+  if (!s) return '';
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function renderPart(part) {
+  if (!part) return '';
+  switch (part.type) {
+    case 'text':
+      return `<div class="part-item"><div class="part-type">text</div><div class="part-text">${renderContent(part.text || '')}</div></div>`;
+    case 'reasoning':
+      return `<div class="part-item part-reasoning"><div class="part-type">reasoning</div><div class="part-text" style="color:#d29922">${renderContent(part.text || '')}</div>${part.time ? `<div class="part-meta">${part.time.start ? 'start: ' + new Date(part.time.start).toLocaleTimeString() : ''}${part.time.end ? ' end: ' + new Date(part.time.end).toLocaleTimeString() : ''}</div>` : ''}</div>`;
+    case 'tool':
+      const st = part.state || {};
+      return `<div class="part-item part-tool">
+        <div class="part-type">tool_call: ${escHtml(part.tool || '?')}</div>
+        <div class="part-text" style="color:#58a6ff">${escHtml(JSON.stringify(st.input || st.raw || {}, null, 2))}</div>
+        <div class="part-meta">status: ${escHtml(st.status || '?')} | callID: ${escHtml(part.callID || '?')}</div>
+      </div>`;
+    case 'step-start':
+      return `<div class="part-item" style="border-left:2px solid #484f58"><div class="part-type">▸ step start</div></div>`;
+    case 'step-finish':
+      return `<div class="part-item" style="border-left:2px solid #484f58"><div class="part-type">◼ step finish${part.reason ? ' (' + escHtml(part.reason) + ')' : ''}</div>${part.tokens ? `<div class="part-meta">tokens: ${part.tokens.input || 0}+${part.tokens.output || 0}</div>` : ''}</div>`;
+    default:
+      return `<div class="part-item"><div class="part-type">${escHtml(part.type || '?')}</div><div class="part-text">${escHtml(JSON.stringify(part, null, 2))}</div></div>`;
+  }
+}
+
+loadSessions('');
+</script>
+</body>
+</html>

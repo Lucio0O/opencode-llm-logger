@@ -1,0 +1,9 @@
+{
+  "name": "opencode-plugin-llm-logger",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./plugin.js",
+  "dependencies": {
+    "@opencode-ai/plugin": "*"
+  }
+}
